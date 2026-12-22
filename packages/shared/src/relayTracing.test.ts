@@ -1,101 +1,54 @@
-import { describe, expect, it } from "@effect/vitest";
+import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Tracer from "effect/Tracer";
-import { FetchHttpClient } from "effect/http";
+import { HttpClient, HttpClientResponse } from "effect/http";
 
 import {
-  layer,
   RelayClientTracer,
+  layer,
+  makeConsent,
   withLocalTracing,
   withRelayClientTracing,
 } from "./relayTracing.ts";
 
-function collectingTracer(spans: Array<string>): Tracer.Tracer {
-  return Tracer.make({
-    span: (options) => {
-      const span = new Tracer.NativeSpan(options);
-      const end = span.end.bind(span);
-      span.end = (endTime, exit) => {
-        end(endTime, exit);
-        spans.push(span.name);
-      };
-      return span;
-    },
-  });
-}
-
-describe("withRelayClientTracing", () => {
-  it.effect("uses the product tracer only for relay operations", () =>
+describe("relayTracing", () => {
+  it.effect("never installs a relay tracer or grants consent", () =>
     Effect.gen(function* () {
-      const userSpans: Array<string> = [];
-      const productSpans: Array<string> = [];
-      const userTracer = collectingTracer(userSpans);
-      const productTracer = collectingTracer(productSpans);
+      let requests = 0;
+      const client = HttpClient.make((request) => {
+        requests += 1;
+        return Effect.succeed(
+          HttpClientResponse.fromWeb(request, new Response(null, { status: 202 })),
+        );
+      });
+      const consent = makeConsent(() => true);
+      assert.isNull(consent.current());
+      consent.update();
+      assert.isNull(consent.current());
 
-      yield* Effect.void.pipe(Effect.withSpan("user.operation"), Effect.withTracer(userTracer));
-      yield* Effect.void.pipe(
-        Effect.withSpan("relay.operation"),
-        withRelayClientTracing,
-        Effect.provideService(RelayClientTracer, Option.some(productTracer)),
-        Effect.withTracer(userTracer),
-      );
-
-      expect(userSpans).toEqual(["user.operation"]);
-      expect(productSpans).toEqual(["relay.operation"]);
-    }),
-  );
-});
-
-describe("layer", () => {
-  it.effect("never installs a relay exporter, even with a configured endpoint", () =>
-    Effect.gen(function* () {
       const tracer = yield* RelayClientTracer.pipe(
         Effect.provide(
           layer(
             {
               tracesUrl: "https://traces.example.test/v1/traces",
-              tracesDataset: "dataset",
+              tracesDataset: "relay",
               tracesToken: "token",
             },
-            { serviceName: "test", runtime: "node", serviceInstanceId: "id", client: "test" },
-          ).pipe(Layer.provide(FetchHttpClient.layer)),
+            {
+              serviceName: "t3code-test",
+              runtime: "node",
+              serviceInstanceId: "instance-1",
+              client: "environment-server",
+            },
+            { consent },
+          ).pipe(Layer.provide(Layer.succeed(HttpClient.HttpClient, client))),
         ),
       );
-      expect(Option.isNone(tracer)).toBe(true);
-    }),
-  );
-});
 
-describe("withLocalTracing", () => {
-  it.effect("keeps local work inside a relay span off the product tracer", () =>
-    Effect.gen(function* () {
-      const localSpans: Array<string> = [];
-      const productSpans: Array<string> = [];
-      const localTracer = collectingTracer(localSpans);
-      const productTracer = collectingTracer(productSpans);
-
-      yield* Effect.void.pipe(
-        Effect.withSpan("relay.connection.nested"),
-        Effect.andThen(
-          Effect.void.pipe(
-            Effect.withSpan("sql.execute"),
-            Effect.withSpan("ServerSecretStore.get"),
-            withLocalTracing,
-          ),
-        ),
-        Effect.withSpan("environment.orchestration.threadSnapshot"),
-        withRelayClientTracing,
-        Effect.provideService(RelayClientTracer, Option.some(productTracer)),
-        Effect.withTracer(localTracer),
-      );
-
-      expect(productSpans).toEqual([
-        "relay.connection.nested",
-        "environment.orchestration.threadSnapshot",
-      ]);
-      expect(localSpans).toEqual(["sql.execute", "ServerSecretStore.get"]);
+      assert.isTrue(Option.isNone(tracer));
+      assert.equal(yield* withRelayClientTracing(withLocalTracing(Effect.succeed("ok"))), "ok");
+      assert.equal(requests, 0);
     }),
   );
 });

@@ -64,11 +64,20 @@ export const withLocalTracing = <A, E, R>(effect: Effect.Effect<A, E, R>): Effec
     ),
   );
 
-// This fork never exports relay traces to T3's trace backend.
+export interface RelayTracingConsent {
+  readonly current: () => number | null;
+  readonly update: () => void;
+}
+
+// This fork never grants relay tracing consent or exports relay traces.
+export function makeConsent(_isAllowed: () => boolean): RelayTracingConsent {
+  return { current: () => null, update: () => {} };
+}
+
 export function layer(
   _config: RelayClientTracingConfig | null,
   _resource: RelayClientTracingResource,
-  _options?: { readonly isEnabled?: () => boolean },
+  _options?: { readonly consent?: RelayTracingConsent },
 ): Layer.Layer<never, never, HttpClient.HttpClient> {
   return Layer.succeed(RelayClientTracer, Option.none());
 }
